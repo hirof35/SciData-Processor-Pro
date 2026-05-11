@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>SciData Processor Pro - 統計解析・可視化</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/simple-statistics@7.8.3/dist/simple-statistics.min.js" crossorigin="anonymous"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.3.2/papaparse.min.js" crossorigin="anonymous"></script>    <style>
+        :root { --primary: #2563eb; --secondary: #f97316; --bg: #f1f5f9; --card: #ffffff; }
+        body { font-family: 'Inter', system-ui, -apple-system, sans-serif; background: var(--bg); padding: 20px; color: #1e293b; }
+        .container { max-width: 1000px; margin: 0 auto; background: var(--card); padding: 30px; border-radius: 16px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); }
+        
+        header { border-bottom: 2px solid #e2e8f0; margin-bottom: 25px; padding-bottom: 10px; }
+        h2 { margin: 0; color: #0f172a; font-size: 1.5rem; }
+
+        .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 20px; background: #f8fafc; padding: 20px; border-radius: 12px; border: 1px solid #e2e8f0; margin-bottom: 25px; }
+        .control-group { display: flex; flex-direction: column; }
+        label { font-size: 0.75rem; font-weight: 700; text-transform: uppercase; margin-bottom: 6px; color: #64748b; }
+        #mainCanvas {
+        width: 100%;
+        min-height: 500px;
+        background: #fff; /* 場所を確認するために白背景を指定 */
+        display: block;
+    }
+        select, input, button { padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.9rem; }
+        button { background: var(--primary); color: white; border: none; cursor: pointer; font-weight: 600; transition: all 0.2s; }
+        button:hover { background: #1d4ed8; transform: translateY(-1px); }
+        button:active { transform: translateY(0); }
+
+        .chart-area { position: relative; background: white; border-radius: 8px; overflow: hidden; min-height: 400px; display: flex; justify-content: center; }
+        
+        /* Tooltip */
+        #tooltip { position: absolute; padding: 8px; background: rgba(0,0,0,0.8); color: white; border-radius: 4px; font-size: 11px; pointer-events: none; opacity: 0; transition: opacity 0.2s; z-index: 100; }
+
+        .results-grid { display: grid; grid-template-columns: 1fr 300px; gap: 20px; margin-top: 25px; }
+        .summary-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; background: white; }
+        .summary-table th, .summary-table td { border: 1px solid #e2e8f0; padding: 12px; text-align: left; }
+        .summary-table th { background: #f8fafc; font-weight: 600; }
+        
+        .equation-box { background: #1e293b; color: #38bdf8; padding: 15px; border-radius: 8px; font-family: 'Fira Code', monospace; font-size: 0.8rem; overflow-x: auto; }
+        
+        .paper-mode { font-family: "Times New Roman", Times, serif !important; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <header>
+        <h2>SciData Processor Pro</h2>
+    </header>
+    
+    <div class="controls">
+        <div class="control-group">
+            <label>1. Data Input (CSV)</label>
+            <input type="file" id="csvFile" accept=".csv">
+        </div>
+        <div class="control-group">
+            <label>2. Analysis Model</label>
+            <select id="modelOrder">
+                <option value="1">Linear (1st)</option>
+                <option value="2">Quadratic (2nd)</option>
+                <option value="3">Cubic (3rd)</option>
+            </select>
+        </div>
+        <div class="control-group">
+            <label>3. Theme</label>
+            <select id="themeSelect">
+                <option value="presentation">Presentation (Modern)</option>
+                <option value="paper">Academic (Monochrome)</option>
+            </select>
+        </div>
+        <div class="control-group">
+            <label>4. Action</label>
+            <button id="downloadPNG">Export as PNG</button>
+        </div>
+    </div>
+
+    <div class="chart-area" id="canvasWrapper">
+        <div id="tooltip"></div>
+        <svg id="mainCanvas"></svg>
+    </div>
+
+    <div class="results-grid">
+        <div id="tableContainer"></div>
+        <div>
+            <label>Analysis Summary</label>
+            <div id="equationDisplay" class="equation-box">Waiting for data...</div>
+        </div>
+    </div>
+</div>
+
+<script>
+let currentData = [];
+const margin = {top: 50, right: 60, bottom: 60, left: 70},
+      width = 900 - margin.left - margin.right,
+      height = 500 - margin.top - margin.bottom;
+
+const svg = d3.select("#mainCanvas")
+    .attr("viewBox", `0 0 ${width + margin.left + margin.right} ${height + margin.top + margin.bottom}`)
+    .append("g")
+    .attr("transform", `translate(${margin.left},${margin.top})`);
+
+const tooltip = d3.select("#tooltip");
+
+// --- Event Listeners ---
+document.getElementById('csvFile').addEventListener('change', handleFile);
+document.getElementById('modelOrder').addEventListener('change', render);
+document.getElementById('themeSelect').addEventListener('change', render);
+
+function handleFile(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    
+    Papa.parse(file, {
+        dynamicTyping: true, skipEmptyLines: true,
+        complete: results => {
+            // Validating data: [x, y, error(optional)]
+            currentData = results.data
+                .filter(d => !isNaN(d[0]) && !isNaN(d[1]))
+                .map(d => [d[0], d[1], d[2] || 0]);
+            render();
+        }
+    });
+}
+
+
+    function render() {
+    // ライブラリが読み込まれているかチェック
+    if (typeof ss === 'undefined') {
+        console.error("エラー: simple-statistics ライブラリが読み込まれていません。");
+        document.getElementById('equationDisplay').innerText = "ライブラリ読み込み待ち...";
+        return;
+    }
+
+    if (currentData.length < 2) return;
+    
+    const points = currentData.map(d => [d[0], d[1]]);
+    
+    try {
+    // 1次線形回帰の計算
+    const line = ss.linearRegression(points);
+    const polyPredict = ss.linearRegressionLine(line);
+    
+    // rSquared の 'S' を大文字にする
+    const rSquared = ss.rSquared(points, polyPredict);
+
+    const theme = document.getElementById('themeSelect').value;
+    updateChart(currentData, polyPredict, rSquared, 1, theme === 'paper');
+    updateSummaryTable(currentData);
+    
+    // 表示部分
+    document.getElementById('equationDisplay').innerText = 
+        `y = ${line.m.toFixed(4)}x + ${line.b.toFixed(4)}\nR² = ${rSquared.toFixed(4)}`;
+        
+    console.log("描画成功！ R²:", rSquared);
+} catch (e) {
+    console.error("統計計算エラー:", e);
+}
+}
+
+
+function updateChart(data, predict, r2, order, isPaper) {
+    svg.selectAll("*").remove();
+    const colors = isPaper ? 
+        {dot: "#000", line: "#000", axis: "#000", bg: "#fff"} : 
+        {dot: "#2563eb", line: "#f97316", axis: "#64748b", bg: "#fff"};
+
+    // Scales
+    const xVals = data.map(d => d[0]);
+    const yRange = [
+        d3.min(data, d => d[1] - d[2]),
+        d3.max(data, d => d[1] + d[2])
+    ];
+
+    const xS = d3.scaleLinear().domain(d3.extent(xVals)).nice().range([0, width]);
+    const yS = d3.scaleLinear().domain(yRange).nice().range([height, 0]);
+
+    // Grid lines (Only for Presentation)
+    if (!isPaper) {
+        svg.append("g").attr("class", "grid").attr("color", "#f1f5f9")
+            .call(d3.axisLeft(yS).tickSize(-width).tickFormat(""));
+    }
+
+    // Axes
+    const xAxis = d3.axisBottom(xS).ticks(8);
+    const yAxis = d3.axisLeft(yS).ticks(8);
+
+    svg.append("g").attr("transform", `translate(0,${height})`).call(xAxis)
+       .attr("font-size", "12px").attr("color", colors.axis);
+    svg.append("g").call(yAxis)
+       .attr("font-size", "12px").attr("color", colors.axis);
+
+    // Error Bars
+    svg.selectAll(".error-bar")
+        .data(data).enter().append("line")
+        .attr("x1", d => xS(d[0])).attr("x2", d => xS(d[0]))
+        .attr("y1", d => yS(d[1] - d[2])).attr("y2", d => yS(d[1] + d[2]))
+        .attr("stroke", "#94a3b8").attr("stroke-width", 1);
+
+    // Data Points
+    svg.selectAll("circle").data(data).enter().append("circle")
+       .attr("cx", d => xS(d[0])).attr("cy", d => yS(d[1])).attr("r", isPaper ? 4 : 5)
+       .style("fill", isPaper ? "none" : colors.dot)
+       .style("stroke", colors.dot)
+       .style("stroke-width", 1.5)
+       .on("mouseover", (event, d) => {
+           tooltip.style("opacity", 1)
+                  .html(`X: ${d[0]}<br>Y: ${d[1]}<br>Err: ±${d[2]}`)
+                  .style("left", (event.pageX + 10) + "px")
+                  .style("top", (event.pageY - 20) + "px");
+       })
+       .on("mouseout", () => tooltip.style("opacity", 0));
+
+    // Regression Curve
+    const [minX, maxX] = d3.extent(xVals);
+    const curveData = d3.range(101).map(i => {
+        const x = minX + (maxX - minX) * (i / 100);
+        return [x, predict(x)];
+    });
+
+    const lineGen = d3.line().x(d => xS(d[0])).y(d => yS(d[1]));
+    svg.append("path").datum(curveData).attr("d", lineGen)
+       .style("fill", "none").style("stroke", colors.line)
+       .style("stroke-width", isPaper ? 1.5 : 3)
+       .style("stroke-dasharray", isPaper ? "4,2" : "none");
+
+    // Stats Info Box
+    const info = svg.append("g").attr("transform", `translate(${width - 160}, 10)`);
+    info.append("text").attr("y", 15).text(`Order: ${order}`).style("font-size", "11px").style("font-weight", "bold");
+    info.append("text").attr("y", 32).text(`R² = ${r2.toFixed(4)}`).style("font-size", "11px").style("font-family", "monospace");
+}
+
+function updateEquation(predict, r2, order) {
+    // Note: Simple statistics returns a function, we have to construct string based on internal coefficients or logic.
+    // For simplicity in this demo, we'll indicate the model status.
+    const display = document.getElementById('equationDisplay');
+    let msg = `/* Model Properties */\n`;
+    msg += `Polynomial_Order: ${order}\n`;
+    msg += `R_Squared: ${r2.toFixed(6)}\n`;
+    msg += `Status: Optimal Fit Found`;
+    display.innerText = msg;
+}
+
+function updateSummaryTable(data) {
+    const x = data.map(d => d[0]), y = data.map(d => d[1]);
+    const stats = [
+        { label: "Mean (平均)", x: ss.mean(x), y: ss.mean(y) },
+        { label: "SD (標準偏差)", x: ss.standardDeviation(x), y: ss.standardDeviation(y) },
+        { label: "Min/Max (最小/最大)", x: ss.min(x), y: ss.min(y) }
+    ];
+
+    let html = `<table class="summary-table">
+        <thead><tr><th>Metric</th><th>X-Axis</th><th>Y-Axis</th></tr></thead>
+        <tbody>`;
+    stats.forEach(s => {
+        const xVal = typeof s.x === 'number' ? s.x.toFixed(3) : s.x;
+        const yVal = typeof s.y === 'number' ? s.y.toFixed(3) : s.y;
+        html += `<tr><td>${s.label}</td><td>${xVal}</td><td>${yVal}</td></tr>`;
+    });
+    // Add Max separately for Min/Max row
+    html += `<tr><td></td><td>${ss.max(x).toFixed(3)}</td><td>${ss.max(y).toFixed(3)}</td></tr>`;
+    html += `</tbody></table>`;
+    document.getElementById('tableContainer').innerHTML = html;
+}
+
+// PNG Export
+document.getElementById('downloadPNG').addEventListener('click', () => {
+    const svgEl = document.querySelector("#mainCanvas");
+    const serializer = new XMLSerializer();
+    const svgData = serializer.serializeToString(svgEl);
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    const img = new Image();
+    
+    // Set higher resolution
+    const scale = 2;
+    canvas.width = 900 * scale;
+    canvas.height = 500 * scale;
+    ctx.scale(scale, scale);
+
+    img.onload = () => {
+        ctx.fillStyle = "white";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0);
+        const link = document.createElement("a");
+        link.download = `analysis_export_${Date.now()}.png`;
+        link.href = canvas.toDataURL("image/png");
+        link.click();
+    };
+   
+    img.src = "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(svgData)));
+});
+window.addEventListener('load', () => {
+    console.log("App checking status...");
+    // 0.5秒だけ待ってから初期描画（ライブラリ展開の時間を確保）
+    setTimeout(() => {
+        if (typeof ss !== 'undefined') {
+            currentData = [
+                [1, 10, 1], [2, 20, 2], [3, 15, 1], [4, 25, 2], [5, 22, 1]
+            ];
+            render();
+        } else {
+            console.error("ライブラリの読み込みに失敗しました。ネット接続またはトラッキング防止設定を確認してください。");
+        }
+    }, 500);
+});
+</script>
+</body>
+</html>
